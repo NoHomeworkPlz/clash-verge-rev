@@ -126,6 +126,7 @@ pub struct RenderedConfig {
     pub exists_keys: HashSet<String>,
     pub logs: HashMap<String, ResultLog>,
     pub discarded_keys: Vec<String>,
+    pub prepend_end: usize,
 }
 
 async fn apply_merge_and_script<Fut: Future<Output = ScriptOutcome> + Send>(
@@ -171,7 +172,7 @@ async fn apply_merge_and_script<Fut: Future<Output = ScriptOutcome> + Send>(
 
 fn apply_sequence_overrides(
     mut config: Mapping,
-    rules_item: Arc<ChainItem>,
+    rules_item: &ChainItem,
     proxies_item: Arc<ChainItem>,
     groups_item: Arc<ChainItem>,
 ) -> Mapping {
@@ -287,7 +288,6 @@ impl AuthoritativeFields {
         config
     }
 
-    /// What `config` holds now, for diffing one override.
     fn current(&self, config: &Mapping) -> FieldFingerprints {
         let tun = config.get("tun").and_then(Value::as_mapping);
         let dns = config.get("dns").and_then(Value::as_mapping);
@@ -344,7 +344,6 @@ fn discarded_note(key: String) -> (String, String) {
     )
 }
 
-/// 手动 merge/script 前保存 app 最终控制面值,只记录当前存在的键。
 fn snapshot_control_plane(config: &Mapping) -> Mapping {
     let mut snapshot = Mapping::new();
     for &key in CONTROL_PLANE_KEYS {
@@ -758,7 +757,7 @@ pub async fn render<Fut: Future<Output = ScriptOutcome> + Send>(
     } = settings;
     let config = apply_sequence_overrides(
         profile.config,
-        profile.rules_item,
+        &profile.rules_item,
         profile.proxies_item,
         profile.groups_item,
     );
@@ -810,8 +809,13 @@ pub async fn render<Fut: Future<Output = ScriptOutcome> + Send>(
 
     let config = cleanup_proxy_groups(config);
     let config = use_sort(config);
+    let prepend_end = match &profile.rules_item.data {
+        ChainType::Rules(rules) => seq::prepend_end(&config, &rules.prepend),
+        _ => 0,
+    };
 
     RenderedConfig {
+        prepend_end,
         config,
         exists_keys: profile_keys,
         logs: chain_logs,
@@ -1075,7 +1079,6 @@ mod merge_default_config_tests {
         map
     }
 
-    /// Call with every listener enabled, so a test only says what it is turning off.
     fn merge(config: Mapping, clash_config: Mapping, external_controller: bool) -> Mapping {
         merge_default_config(
             config,
@@ -1173,7 +1176,6 @@ mod merge_default_config_tests {
 
     #[test]
     fn tun_settings_are_merged_key_by_key_rather_than_replaced() {
-        // The profile's other tun keys have to survive a merge config that sets only one.
         let config = mapping(&[(
             "tun",
             Value::Mapping(mapping(&[
@@ -1228,7 +1230,6 @@ mod authoritative_field_tests {
 
     #[test]
     fn an_override_cannot_introduce_a_field_the_app_left_out() {
-        // The app decided not to expose the external controller; a profile must not re-add it.
         let derived = Mapping::new();
         let authoritative = AuthoritativeFields::capture(&derived, &[], Mapping::new());
 
@@ -1559,7 +1560,6 @@ hosts: {script.example: "192.0.2.4"}"#;
             Some(true)
         );
 
-        // DNS 数据面不属于顶层控制面。
         assert_eq!(
             result
                 .get("dns")
